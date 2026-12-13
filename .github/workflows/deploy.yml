@@ -31,8 +31,8 @@ jobs:
             echo "== docker containers =="
             docker ps --format '{{.Names}}  {{.Ports}}'
 
-            mkdir -p /opt/go-http-from-scratch
-            cd /opt/go-http-from-scratch
+            mkdir -p "$HOME/go-http-from-scratch"
+            cd "$HOME/go-http-from-scratch"
             if [ -d .git ]; then
               git pull origin main
             else
