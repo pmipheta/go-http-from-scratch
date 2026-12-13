@@ -43,7 +43,6 @@ var statusText = map[int]string{
 	501: "Not Implemented",
 }
 
-// httpError พา status code ติดไปกับ error เพื่อให้ handleConn ตอบได้ถูก
 type httpError struct {
 	status  int
 	message string

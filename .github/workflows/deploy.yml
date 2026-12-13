@@ -1,0 +1,53 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: go-http-from-scratch-production
+      cancel-in-progress: false
+    steps:
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            set -e
+
+            echo "== whoami =="
+            whoami
+            hostname
+
+            echo "== listening ports =="
+            ss -tlnp 2>/dev/null | head -20 || true
+
+            echo "== docker containers =="
+            docker ps --format '{{.Names}}  {{.Ports}}'
+
+            mkdir -p /opt/go-http-from-scratch
+            cd /opt/go-http-from-scratch
+            if [ -d .git ]; then
+              git pull origin main
+            else
+              git clone https://github.com/pmipheta/go-http-from-scratch.git .
+            fi
+
+            docker build -t go-http-from-scratch .
+            docker rm -f go-http-from-scratch >/dev/null 2>&1 || true
+            docker run -d --name go-http-from-scratch --restart unless-stopped -p 15000:8080 go-http-from-scratch
+
+            sudo -n ufw allow 15000/tcp >/dev/null 2>&1 || echo "ufw: skipped (sudo password required)"
+
+            sleep 1
+
+            echo "== smoke test =="
+            curl -fsS "http://127.0.0.1:15000/hello?name=deploy"
+            echo
+            curl -fsS "http://127.0.0.1:15000/time"
