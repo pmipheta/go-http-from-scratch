@@ -1,5 +1,7 @@
 # go-http-from-scratch
 
+![CI](https://github.com/pmipheta/go-http-from-scratch/actions/workflows/ci.yml/badge.svg)
+
 An HTTP/1.1 server written from scratch in Go — no `net/http`, just `net` and the standard library primitives.
 
 The goal is to understand what frameworks hide: accepting TCP connections, reading bytes, parsing HTTP requests, and writing responses.
@@ -81,6 +83,36 @@ Connection: keep-alive
 
 hello bank
 ```
+
+## Testing
+
+```bash
+go vet ./...
+go test -race ./...
+```
+
+Tests cover:
+
+- response writer: status line, headers, `Content-Length`, body, keep-alive
+- request parser: request line, query, headers, body, error mapping (400 / 413 / 431 / 501)
+- keep-alive decision: HTTP/1.0 vs HTTP/1.1, case-insensitive `Connection` tokens
+
+## Benchmark
+
+Local loopback benchmark (Windows 11, Go 1.27.4, `hey`):
+
+```bash
+hey -n 20000 -c 100 http://127.0.0.1:8080/hello?name=bench
+```
+
+| Metric | Result |
+|---|---|
+| Throughput | ~8,300 req/s |
+| Average latency | 12 ms |
+| Fastest / slowest | 0.1 ms / 52.5 ms |
+| Responses | 20,000 × `200 OK` |
+
+Numbers vary by machine. This measures the server on loopback, not a production network.
 
 ## Deploy
 
