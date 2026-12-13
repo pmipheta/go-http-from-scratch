@@ -10,7 +10,7 @@ The goal is to understand what frameworks hide: accepting TCP connections, readi
 - [x] Phase 2 — TCP echo server (goroutine per connection)
 - [x] Phase 3 — read timeouts (5s idle timeout)
 - [x] Phase 4 — HTTP request parser (request line, headers, query)
-- [ ] Phase 5 — HTTP response writer
+- [x] Phase 5 — HTTP response writer (status codes, Content-Length, 400 on bad input)
 - [ ] Phase 6 — routing
 - [ ] Phase 7 — keep-alive
 - [ ] Phase 8 — graceful shutdown & deploy
@@ -24,7 +24,9 @@ The goal is to understand what frameworks hide: accepting TCP connections, readi
 - Parses headers into a lowercase-keyed map
 - Parses the query string with `net/url`
 - Enforces an 8 KB header limit
-- Responds `200 OK` with `hello`, then closes the connection (`Connection: close`)
+- Builds responses through a reusable `writeResponse` helper
+- Responds `200 OK` with `hello`, or `400 Bad Request` on malformed input
+- Closes the connection after each response (`Connection: close`)
 
 ## Run
 

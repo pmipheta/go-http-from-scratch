@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/url"
@@ -14,13 +15,39 @@ const idleTimeout = 5 * time.Second
 const maxHeaderBytes = 8 * 1024
 
 type Request struct {
-	Method  string            // เช่น "GET"
-	Path    string            // เช่น "/hello"
-	Version string            // เช่น "HTTP/1.1"
-	Headers map[string]string // เก็บคู่ Key-Value เช่น "Host": "localhost:8080"
+	Method  string
+	Path    string
+	Version string
+	Headers map[string]string
 	Query   url.Values
 }
 
+var statusText = map[int]string{
+	200: "OK",
+	400: "Bad Request",
+	404: "Not Found",
+	405: "Method Not Allowed",
+	431: "Request Header Fields Too Large",
+	500: "Internal Server Error",
+}
+
+func writeResponse(w io.Writer, status int, content_type string, body string) error {
+	text, k := statusText[status]
+	if !k {
+		text = "Unknown"
+	}
+
+	_, err := fmt.Fprintf(w,
+		"HTTP/1.1 %d %s\r\n"+
+			"Content-Type: %s\r\n"+
+			"Content-Length: %d\r\n"+
+			"Connection: close\r\n"+
+			"\r\n"+
+			"%s",
+		status, text, content_type, len(body), body)
+
+	return err
+}
 func read(r *bufio.Reader) (string, error) {
 	line, err := r.ReadString('\n')
 
@@ -97,18 +124,13 @@ func handleConn(c net.Conn) {
 	req, err := parseRequest(br)
 	if err != nil {
 		log.Printf("parse error from %s: %v", c.RemoteAddr(), err)
+		_ = writeResponse(c, 400, "text/plain; charset=utf-8", "bad request\n")
 		return
 	}
 
 	log.Printf("%s %s %s (UA: %s)", req.Method, req.Path, req.Version, req.Headers["user-agent"])
 
-	body := "hello"
-	fmt.Fprintf(c, "HTTP/1.1 200 OK\r\n"+
-		"Content-Type: text/plain; charset=utf-8\r\n"+
-		"Content-Length: %d\r\n"+
-		"Connection: close\r\n"+
-		"\r\n"+
-		"%s", len(body), body)
+	_ = writeResponse(c, 200, "text/plain; charset=utf-8", "hello\n")
 }
 
 func main() {
