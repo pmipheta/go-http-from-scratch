@@ -1,15 +1,15 @@
 # go-http-from-scratch
 
-A TCP echo server written from scratch in Go — the first step toward building an HTTP/1.1 server without using `net/http`.
+An HTTP/1.1 server written from scratch in Go — no `net/http`, just `net` and the standard library primitives.
 
-The goal of this project is to understand what frameworks hide: how TCP connections are accepted, how bytes are read and written, and (later) how HTTP requests are parsed and responses are built.
+The goal is to understand what frameworks hide: accepting TCP connections, reading bytes, parsing HTTP requests, and writing responses.
 
 ## Status
 
 - [x] Phase 1 — Go basics
 - [x] Phase 2 — TCP echo server (goroutine per connection)
 - [x] Phase 3 — read timeouts (5s idle timeout)
-- [ ] Phase 4 — HTTP request parser
+- [x] Phase 4 — HTTP request parser (request line, headers, query)
 - [ ] Phase 5 — HTTP response writer
 - [ ] Phase 6 — routing
 - [ ] Phase 7 — keep-alive
@@ -18,10 +18,13 @@ The goal of this project is to understand what frameworks hide: how TCP connecti
 ## What it does
 
 - Listens on TCP `:8080`
-- Accepts connections in an `Accept` loop
-- Handles each connection in its own goroutine
-- Reads bytes into a 4 KB buffer and writes them back (echo)
-- Closes the connection on EOF, read error, or write error
+- Accepts connections in an `Accept` loop, one goroutine per connection
+- Applies a 5s read deadline to every request
+- Parses the HTTP request line: method, path, version
+- Parses headers into a lowercase-keyed map
+- Parses the query string with `net/url`
+- Enforces an 8 KB header limit
+- Responds `200 OK` with `hello`, then closes the connection (`Connection: close`)
 
 ## Run
 
@@ -29,25 +32,28 @@ The goal of this project is to understand what frameworks hide: how TCP connecti
 go run .
 ```
 
-## Test (PowerShell)
+## Test
 
-```powershell
-$c = [System.Net.Sockets.TcpClient]::new("localhost", 8080)
-$s = $c.GetStream()
-$b = [Text.Encoding]::ASCII.GetBytes("hello`n")
-$s.Write($b, 0, $b.Length)
-
-$buf = New-Object byte[] 1024
-$n = $s.Read($buf, 0, 1024)
-[Text.Encoding]::ASCII.GetString($buf, 0, $n)
-
-$c.Close()
+```bash
+curl -i "http://localhost:8080/hello?name=bank"
 ```
 
-Expected output: `hello`
+Expected:
+
+```
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 5
+Connection: close
+
+hello
+```
 
 ## Notes
 
-- `c.Read` may return fewer bytes than the buffer size — TCP is a byte stream, not a message stream.
-- The `n > 0` check must come before the `err` check so the last chunk of data is not dropped when a read returns data together with `io.EOF`.
-- `defer c.Close()` guarantees the connection and its file descriptor are released when the handler returns.
+- `ReadString('\n')` from a `bufio.Reader` returns one line at a time, including the trailing `\r\n` — trim it before parsing.
+- A request is a single byte stream: request line, headers, blank line, then optional body.
+- Header names are case-insensitive, so they are stored lowercase.
+- `strings.Cut` / `strings.SplitN(s, ":", 2)` split only on the first colon, keeping values like `Host: 127.0.0.1:9090` intact.
+- The header block is capped at 8 KB to prevent memory abuse.
+- `Content-Length` must be the body length in bytes.
