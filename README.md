@@ -8,7 +8,7 @@ The goal of this project is to understand what frameworks hide: how TCP connecti
 
 - [x] Phase 1 — Go basics
 - [x] Phase 2 — TCP echo server (goroutine per connection)
-- [ ] Phase 3 — read timeouts
+- [x] Phase 3 — read timeouts (5s idle timeout)
 - [ ] Phase 4 — HTTP request parser
 - [ ] Phase 5 — HTTP response writer
 - [ ] Phase 6 — routing

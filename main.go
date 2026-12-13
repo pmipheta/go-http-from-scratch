@@ -4,12 +4,16 @@ import (
 	"io"
 	"log"
 	"net"
+	"time"
 )
 
-func handleconn(c net.Conn) {
+const idleTimeout = 5 * time.Second
+
+func handleConn(c net.Conn) {
 	defer c.Close()
 	buf := make([]byte, 4096)
 	for {
+		_ = c.SetReadDeadline(time.Now().Add(idleTimeout))
 		n, err := c.Read(buf)
 		if n > 0 {
 			_, y := c.Write(buf[:n])
@@ -19,8 +23,18 @@ func handleconn(c net.Conn) {
 			}
 		}
 		if err != nil {
+
+			netErr, ok := err.(net.Error)
+
+			if ok {
+				if netErr.Timeout() {
+					log.Printf("timeout: %s เงียบเกิน %v", c.RemoteAddr(), idleTimeout)
+					return
+				}
+			}
+
 			if err != io.EOF {
-				log.Printf("read: %v", err)
+				log.Printf("อ่านข้อมูลพลาด: %v", err)
 			}
 			return
 		}
