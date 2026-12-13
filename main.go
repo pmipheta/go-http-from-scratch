@@ -8,12 +8,20 @@ import (
 	"log"
 	"net"
 	"net/url"
+	"os"
+	"os/signal"
+	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 )
 
-const idleTimeout = 5 * time.Second
-const maxHeaderBytes = 8 * 1024
+const (
+	idleTimeout    = 5 * time.Second
+	maxHeaderBytes = 8 * 1024
+	maxBodyBytes   = 1 << 20 // 1 MB
+)
 
 type Request struct {
 	Method  string
@@ -21,6 +29,7 @@ type Request struct {
 	Version string
 	Headers map[string]string
 	Query   url.Values
+	Body    []byte
 }
 
 var statusText = map[int]string{
@@ -28,9 +37,19 @@ var statusText = map[int]string{
 	400: "Bad Request",
 	404: "Not Found",
 	405: "Method Not Allowed",
+	413: "Payload Too Large",
 	431: "Request Header Fields Too Large",
 	500: "Internal Server Error",
+	501: "Not Implemented",
 }
+
+// httpError พา status code ติดไปกับ error เพื่อให้ handleConn ตอบได้ถูก
+type httpError struct {
+	status  int
+	message string
+}
+
+func (e *httpError) Error() string { return e.message }
 
 func writeResponse(w io.Writer, status int, contentType, body string, keepAlive bool) error {
 	text, k := statusText[status]
@@ -54,15 +73,15 @@ func writeResponse(w io.Writer, status int, contentType, body string, keepAlive 
 
 	return err
 }
+
 func read(r *bufio.Reader) (string, error) {
 	line, err := r.ReadString('\n')
-
 	if err != nil {
 		return "", err
 	}
 	return strings.TrimRight(line, "\r\n"), nil
-
 }
+
 func parseRequest(r *bufio.Reader) (*Request, error) {
 	line, err := read(r)
 	if err != nil {
@@ -70,9 +89,8 @@ func parseRequest(r *bufio.Reader) (*Request, error) {
 	}
 
 	parts := strings.Fields(line)
-
 	if len(parts) != 3 {
-		return nil, fmt.Errorf("bad request line: %q", line)
+		return nil, &httpError{400, fmt.Sprintf("bad request line: %q", line)}
 	}
 
 	req := &Request{
@@ -83,37 +101,56 @@ func parseRequest(r *bufio.Reader) (*Request, error) {
 
 	u, err := url.ParseRequestURI(parts[1])
 	if err != nil {
-		return nil, fmt.Errorf("bad request URI: %w", err)
+		return nil, &httpError{400, fmt.Sprintf("bad request URI: %v", err)}
 	}
 	req.Path = u.Path
 	req.Query = u.Query()
 
+	// --- headers ---
 	total := len(line)
-
 	for {
 		line, err := read(r)
-
 		if err != nil {
 			return nil, err
 		}
 
 		total += len(line) + 2
-
 		if total > maxHeaderBytes {
-			return nil, fmt.Errorf("headers too large (> %d bytes)", maxHeaderBytes)
+			return nil, &httpError{431, "headers too large"}
 		}
 		if line == "" {
 			break
 		}
 
 		h, v, ok := strings.Cut(line, ":")
-
 		if !ok {
-			return nil, fmt.Errorf("bad header: %q", line)
+			return nil, &httpError{400, fmt.Sprintf("bad header: %q", line)}
 		}
 
 		req.Headers[strings.ToLower(strings.TrimSpace(h))] = strings.TrimSpace(v)
 	}
+
+	// --- body ---
+	if strings.Contains(strings.ToLower(req.Headers["transfer-encoding"]), "chunked") {
+		return nil, &httpError{501, "chunked encoding not supported"}
+	}
+
+	if cl := req.Headers["content-length"]; cl != "" {
+		n, err := strconv.Atoi(cl)
+		if err != nil || n < 0 {
+			return nil, &httpError{400, "invalid Content-Length"}
+		}
+		if n > maxBodyBytes {
+			return nil, &httpError{413, "body too large"}
+		}
+
+		body := make([]byte, n)
+		if _, err := io.ReadFull(r, body); err != nil {
+			return nil, err
+		}
+		req.Body = body
+	}
+
 	return req, nil
 }
 
@@ -137,24 +174,23 @@ func shouldKeepAlive(req *Request) bool {
 
 type HandlerFunc func(w io.Writer, req *Request, keepAlive bool)
 
-// route เลือก handler ตาม path แล้วค่อยเช็ค method
-func route(w io.Writer, req *Request, keepAlive bool) {
-	var handler HandlerFunc
+// routes จับคู่ path → method → handler
+var routes = map[string]map[string]HandlerFunc{
+	"/":      {"GET": home},
+	"/hello": {"GET": hello},
+	"/time":  {"GET": currentTime},
+	"/echo":  {"POST": echo},
+}
 
-	switch req.Path {
-	case "/":
-		handler = home
-	case "/hello":
-		handler = hello
-	case "/time":
-		handler = currentTime
-	default:
+func route(w io.Writer, req *Request, keepAlive bool) {
+	methods, ok := routes[req.Path]
+	if !ok {
 		writeResponse(w, 404, "text/plain; charset=utf-8", "not found\n", keepAlive)
 		return
 	}
 
-	// ทุก route ตอนนี้รองรับแค่ GET
-	if req.Method != "GET" {
+	handler, ok := methods[req.Method]
+	if !ok {
 		writeResponse(w, 405, "text/plain; charset=utf-8", "method not allowed\n", keepAlive)
 		return
 	}
@@ -180,6 +216,11 @@ func currentTime(w io.Writer, req *Request, keepAlive bool) {
 		time.Now().Format(time.RFC3339)+"\n", keepAlive)
 }
 
+// echo ตอบกลับ body ที่ client ส่งมา (POST)
+func echo(w io.Writer, req *Request, keepAlive bool) {
+	writeResponse(w, 200, "text/plain; charset=utf-8", string(req.Body), keepAlive)
+}
+
 func handleConn(c net.Conn) {
 	defer c.Close()
 
@@ -203,9 +244,17 @@ func handleConn(c net.Conn) {
 				return
 			}
 
-			// request ผิดรูป → 400 แล้วปิด
+			// เลือก status ตามชนิด error (400 / 413 / 431)
+			status := 400
+			message := "bad request"
+			var he *httpError
+			if errors.As(err, &he) {
+				status = he.status
+				message = he.message
+			}
+
 			log.Printf("parse error from %s: %v", c.RemoteAddr(), err)
-			_ = writeResponse(c, 400, "text/plain; charset=utf-8", "bad request\n", false)
+			_ = writeResponse(c, status, "text/plain; charset=utf-8", message+"\n", false)
 			return
 		}
 
@@ -227,14 +276,38 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	defer ln.Close()
+
+	var wg sync.WaitGroup
+
+	// graceful shutdown: Ctrl+C (Windows/Linux) หรือ SIGTERM (Linux)
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+
+	go func() {
+		<-stop
+		log.Println("shutting down: no new connections")
+		ln.Close() // ทำให้ Accept() คืน error แล้วออกจาก loop
+	}()
 
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				break // listener ถูกปิดจาก signal
+			}
 			log.Printf("accept: %v", err)
 			continue
 		}
 
-		go handleConn(conn)
+		wg.Add(1)
+		go func(c net.Conn) {
+			defer wg.Done()
+			handleConn(c)
+		}(conn)
 	}
+
+	// รอ request ที่กำลังทำงานอยู่ให้จบ (สูงสุด ~idleTimeout)
+	wg.Wait()
+	log.Println("bye")
 }

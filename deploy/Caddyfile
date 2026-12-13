@@ -1,0 +1,13 @@
+# /etc/caddy/Caddyfile
+#
+# Caddy จะขอใบรับรอง TLS (Let's Encrypt) ให้อัตโนมัติ
+# เปลี่ยน your-domain.example เป็นโดเมนจริงที่ชี้ A record มาที่ VPS
+
+your-domain.example {
+	reverse_proxy 127.0.0.1:8080
+}
+
+# ทางเลือก: local test ด้วย HTTP ธรรมดา
+# :8080 {
+# 	reverse_proxy 127.0.0.1:8081
+# }

@@ -13,7 +13,27 @@ The goal is to understand what frameworks hide: accepting TCP connections, readi
 - [x] Phase 5 — HTTP response writer (status codes, Content-Length, 400 on bad input)
 - [x] Phase 6 — routing (`/`, `/hello`, `/time`, 404, 405)
 - [x] Phase 7 — keep-alive (connection reuse, `Connection` header, idle timeout)
-- [ ] Phase 8 — graceful shutdown & deploy
+- [x] Phase 8 — request body, graceful shutdown, Docker & deploy
+
+## Routes
+
+| Method | Path | Response |
+|---|---|---|
+| GET | `/` | HTML home page |
+| GET | `/hello?name=...` | `hello <name>` (default `world`) |
+| GET | `/time` | current time (RFC3339) |
+| POST | `/echo` | echoes the request body |
+| other path | — | `404 Not Found` |
+| wrong method | — | `405 Method Not Allowed` |
+
+## Limits
+
+| Limit | Value | Status on violation |
+|---|---|---|
+| Header block | 8 KB | `431 Request Header Fields Too Large` |
+| Request body | 1 MB | `413 Payload Too Large` |
+| Idle time between requests | 5 s | connection closed |
+| `Transfer-Encoding: chunked` | not supported | `501 Not Implemented` |
 
 ## What it does
 
@@ -23,13 +43,12 @@ The goal is to understand what frameworks hide: accepting TCP connections, readi
 - Parses the HTTP request line: method, path, version
 - Parses headers into a lowercase-keyed map
 - Parses the query string with `net/url`
-- Enforces an 8 KB header limit
+- Reads the request body using `Content-Length` (max 1 MB)
 - Builds responses through a reusable `writeResponse` helper
-- Routes by path: `/` (HTML home), `/hello` (query `name`), `/time` (RFC3339 clock)
-- Returns `404 Not Found` for unknown paths, `405 Method Not Allowed` for non-GET requests
-- Responds `200 OK`, or `400 Bad Request` on malformed input
+- Routes by path and method
 - Supports HTTP/1.1 keep-alive: reuses the connection until the client sends `Connection: close`
 - Closes idle connections after 5 seconds without a new request
+- Shuts down gracefully on Ctrl+C / SIGTERM (stops accepting, waits for in-flight requests)
 
 ## Run
 
@@ -40,19 +59,65 @@ go run .
 ## Test
 
 ```bash
+# GET
 curl -i "http://localhost:8080/hello?name=bank"
+
+# POST body
+curl -i -X POST --data "hello body" "http://localhost:8080/echo"
+
+# keep-alive (two requests on one connection)
+curl -v --http1.1 "http://localhost:8080/" "http://localhost:8080/time"
+
+# graceful shutdown: press Ctrl+C in the server terminal
 ```
 
-Expected:
+Expected for `/hello?name=bank`:
 
 ```
 HTTP/1.1 200 OK
 Content-Type: text/plain; charset=utf-8
-Content-Length: 5
-Connection: close
+Content-Length: 11
+Connection: keep-alive
 
-hello
+hello bank
 ```
+
+## Deploy
+
+### 1. Build a Linux binary
+
+```bash
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o server .
+scp server user@your-vps:/opt/go-http-from-scratch/server
+```
+
+### 2. Run as a systemd service
+
+```bash
+sudo cp deploy/go-http-from-scratch.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now go-http-from-scratch
+sudo systemctl status go-http-from-scratch
+```
+
+### 3. HTTPS with Caddy
+
+```bash
+# edit the domain in deploy/Caddyfile first
+sudo cp deploy/Caddyfile /etc/caddy/Caddyfile
+sudo systemctl reload caddy
+```
+
+Caddy obtains and renews the TLS certificate automatically.
+
+### 4. Docker
+
+```bash
+docker build -t go-http-from-scratch .
+docker run -d --rm -p 8080:8080 --name http-from-scratch go-http-from-scratch
+```
+
+The image is ~10 MB (distroless, runs as non-root).
 
 ## Notes
 
@@ -60,5 +125,6 @@ hello
 - A request is a single byte stream: request line, headers, blank line, then optional body.
 - Header names are case-insensitive, so they are stored lowercase.
 - `strings.Cut` / `strings.SplitN(s, ":", 2)` split only on the first colon, keeping values like `Host: 127.0.0.1:9090` intact.
-- The header block is capped at 8 KB to prevent memory abuse.
 - `Content-Length` must be the body length in bytes.
+- The body must be read completely before parsing the next request on a keep-alive connection — otherwise body bytes are mistaken for a request line.
+- Keeping `bufio.Reader` at connection scope (not per request) preserves bytes that were buffered ahead.

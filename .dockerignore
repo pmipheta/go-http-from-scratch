@@ -1,0 +1,9 @@
+.git
+.gitignore
+*.exe
+*.log
+server
+bin/
+deploy/
+README.md
+LICENSE
