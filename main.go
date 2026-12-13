@@ -31,7 +31,7 @@ var statusText = map[int]string{
 	500: "Internal Server Error",
 }
 
-func writeResponse(w io.Writer, status int, content_type string, body string) error {
+func writeResponse(w io.Writer, status int, contentType string, body string) error {
 	text, k := statusText[status]
 	if !k {
 		text = "Unknown"
@@ -44,7 +44,7 @@ func writeResponse(w io.Writer, status int, content_type string, body string) er
 			"Connection: close\r\n"+
 			"\r\n"+
 			"%s",
-		status, text, content_type, len(body), body)
+		status, text, contentType, len(body), body)
 
 	return err
 }
@@ -52,7 +52,6 @@ func read(r *bufio.Reader) (string, error) {
 	line, err := r.ReadString('\n')
 
 	if err != nil {
-		log.Printf("Error %v", err)
 		return "", err
 	}
 	return strings.TrimRight(line, "\r\n"), nil
@@ -130,7 +129,10 @@ func handleConn(c net.Conn) {
 
 	log.Printf("%s %s %s (UA: %s)", req.Method, req.Path, req.Version, req.Headers["user-agent"])
 
-	_ = writeResponse(c, 200, "text/plain; charset=utf-8", "hello\n")
+	check := writeResponse(c, 200, "text/plain; charset=utf-8", "hello\n")
+	if check != nil {
+		log.Printf("write: %v", check)
+	}
 }
 
 func main() {
