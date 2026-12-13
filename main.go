@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -31,20 +32,25 @@ var statusText = map[int]string{
 	500: "Internal Server Error",
 }
 
-func writeResponse(w io.Writer, status int, contentType string, body string) error {
+func writeResponse(w io.Writer, status int, contentType, body string, keepAlive bool) error {
 	text, k := statusText[status]
 	if !k {
 		text = "Unknown"
+	}
+
+	connHeader := "close"
+	if keepAlive {
+		connHeader = "keep-alive"
 	}
 
 	_, err := fmt.Fprintf(w,
 		"HTTP/1.1 %d %s\r\n"+
 			"Content-Type: %s\r\n"+
 			"Content-Length: %d\r\n"+
-			"Connection: close\r\n"+
+			"Connection: %s\r\n"+
 			"\r\n"+
 			"%s",
-		status, text, contentType, len(body), body)
+		status, text, contentType, len(body), connHeader, body)
 
 	return err
 }
@@ -59,9 +65,7 @@ func read(r *bufio.Reader) (string, error) {
 }
 func parseRequest(r *bufio.Reader) (*Request, error) {
 	line, err := read(r)
-
 	if err != nil {
-		log.Printf("Error %v: ", err)
 		return nil, err
 	}
 
@@ -113,10 +117,28 @@ func parseRequest(r *bufio.Reader) (*Request, error) {
 	return req, nil
 }
 
-type HandlerFunc func(w io.Writer, req *Request)
+// shouldKeepAlive ตัดสินใจว่าจะใช้ connection เดิมต่อหรือปิด
+func shouldKeepAlive(req *Request) bool {
+	conn := strings.ToLower(req.Headers["connection"])
+
+	// client ขอปิดเสมอ
+	if strings.Contains(conn, "close") {
+		return false
+	}
+
+	// HTTP/1.0 default = close, ต้องขอ keep-alive เอง
+	if req.Version == "HTTP/1.0" {
+		return strings.Contains(conn, "keep-alive")
+	}
+
+	// HTTP/1.1 default = keep-alive
+	return true
+}
+
+type HandlerFunc func(w io.Writer, req *Request, keepAlive bool)
 
 // route เลือก handler ตาม path แล้วค่อยเช็ค method
-func route(w io.Writer, req *Request) {
+func route(w io.Writer, req *Request, keepAlive bool) {
 	var handler HandlerFunc
 
 	switch req.Path {
@@ -127,53 +149,77 @@ func route(w io.Writer, req *Request) {
 	case "/time":
 		handler = currentTime
 	default:
-		writeResponse(w, 404, "text/plain; charset=utf-8", "not found\n")
+		writeResponse(w, 404, "text/plain; charset=utf-8", "not found\n", keepAlive)
 		return
 	}
 
 	// ทุก route ตอนนี้รองรับแค่ GET
 	if req.Method != "GET" {
-		writeResponse(w, 405, "text/plain; charset=utf-8", "method not allowed\n")
+		writeResponse(w, 405, "text/plain; charset=utf-8", "method not allowed\n", keepAlive)
 		return
 	}
 
-	handler(w, req)
+	handler(w, req, keepAlive)
 }
 
-func home(w io.Writer, req *Request) {
+func home(w io.Writer, req *Request, keepAlive bool) {
 	writeResponse(w, 200, "text/html; charset=utf-8",
-		"<h1>Home</h1><p>go-http-from-scratch</p>\n")
+		"<h1>Home</h1><p>go-http-from-scratch</p>\n", keepAlive)
 }
 
-func hello(w io.Writer, req *Request) {
+func hello(w io.Writer, req *Request, keepAlive bool) {
 	name := req.Query.Get("name")
 	if name == "" {
 		name = "world"
 	}
-	writeResponse(w, 200, "text/plain; charset=utf-8", "hello "+name+"\n")
+	writeResponse(w, 200, "text/plain; charset=utf-8", "hello "+name+"\n", keepAlive)
 }
 
-func currentTime(w io.Writer, req *Request) {
+func currentTime(w io.Writer, req *Request, keepAlive bool) {
 	writeResponse(w, 200, "text/plain; charset=utf-8",
-		time.Now().Format(time.RFC3339)+"\n")
+		time.Now().Format(time.RFC3339)+"\n", keepAlive)
 }
 
 func handleConn(c net.Conn) {
 	defer c.Close()
 
-	_ = c.SetReadDeadline(time.Now().Add(idleTimeout))
+	// สร้าง reader ครั้งเดียวต่อ connection (ห้ามสร้างใน loop)
 	br := bufio.NewReader(c)
 
-	req, err := parseRequest(br)
-	if err != nil {
-		log.Printf("parse error from %s: %v", c.RemoteAddr(), err)
-		_ = writeResponse(c, 400, "text/plain; charset=utf-8", "bad request\n")
-		return
+	for {
+		// deadline ใหม่ทุก request = idle timeout ระหว่าง request
+		_ = c.SetReadDeadline(time.Now().Add(idleTimeout))
+
+		req, err := parseRequest(br)
+		if err != nil {
+			// client ปิด connection ตามปกติ
+			if errors.Is(err, io.EOF) {
+				return
+			}
+
+			// เงียบเกิน 5 วิ → ปิดเงียบ ๆ
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				log.Printf("idle timeout: %s", c.RemoteAddr())
+				return
+			}
+
+			// request ผิดรูป → 400 แล้วปิด
+			log.Printf("parse error from %s: %v", c.RemoteAddr(), err)
+			_ = writeResponse(c, 400, "text/plain; charset=utf-8", "bad request\n", false)
+			return
+		}
+
+		keepAlive := shouldKeepAlive(req)
+
+		log.Printf("%s %s %s (UA: %s)",
+			req.Method, req.Path, req.Version, req.Headers["user-agent"])
+
+		route(c, req, keepAlive)
+
+		if !keepAlive {
+			return
+		}
 	}
-
-	log.Printf("%s %s %s (UA: %s)", req.Method, req.Path, req.Version, req.Headers["user-agent"])
-
-	route(c, req)
 }
 
 func main() {

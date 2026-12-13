@@ -12,7 +12,7 @@ The goal is to understand what frameworks hide: accepting TCP connections, readi
 - [x] Phase 4 — HTTP request parser (request line, headers, query)
 - [x] Phase 5 — HTTP response writer (status codes, Content-Length, 400 on bad input)
 - [x] Phase 6 — routing (`/`, `/hello`, `/time`, 404, 405)
-- [ ] Phase 7 — keep-alive
+- [x] Phase 7 — keep-alive (connection reuse, `Connection` header, idle timeout)
 - [ ] Phase 8 — graceful shutdown & deploy
 
 ## What it does
@@ -28,7 +28,8 @@ The goal is to understand what frameworks hide: accepting TCP connections, readi
 - Routes by path: `/` (HTML home), `/hello` (query `name`), `/time` (RFC3339 clock)
 - Returns `404 Not Found` for unknown paths, `405 Method Not Allowed` for non-GET requests
 - Responds `200 OK`, or `400 Bad Request` on malformed input
-- Closes the connection after each response (`Connection: close`)
+- Supports HTTP/1.1 keep-alive: reuses the connection until the client sends `Connection: close`
+- Closes idle connections after 5 seconds without a new request
 
 ## Run
 
