@@ -57,7 +57,6 @@ func read(r *bufio.Reader) (string, error) {
 	return strings.TrimRight(line, "\r\n"), nil
 
 }
-
 func parseRequest(r *bufio.Reader) (*Request, error) {
 	line, err := read(r)
 
@@ -114,6 +113,51 @@ func parseRequest(r *bufio.Reader) (*Request, error) {
 	return req, nil
 }
 
+type HandlerFunc func(w io.Writer, req *Request)
+
+// route เลือก handler ตาม path แล้วค่อยเช็ค method
+func route(w io.Writer, req *Request) {
+	var handler HandlerFunc
+
+	switch req.Path {
+	case "/":
+		handler = home
+	case "/hello":
+		handler = hello
+	case "/time":
+		handler = currentTime
+	default:
+		writeResponse(w, 404, "text/plain; charset=utf-8", "not found\n")
+		return
+	}
+
+	// ทุก route ตอนนี้รองรับแค่ GET
+	if req.Method != "GET" {
+		writeResponse(w, 405, "text/plain; charset=utf-8", "method not allowed\n")
+		return
+	}
+
+	handler(w, req)
+}
+
+func home(w io.Writer, req *Request) {
+	writeResponse(w, 200, "text/html; charset=utf-8",
+		"<h1>Home</h1><p>go-http-from-scratch</p>\n")
+}
+
+func hello(w io.Writer, req *Request) {
+	name := req.Query.Get("name")
+	if name == "" {
+		name = "world"
+	}
+	writeResponse(w, 200, "text/plain; charset=utf-8", "hello "+name+"\n")
+}
+
+func currentTime(w io.Writer, req *Request) {
+	writeResponse(w, 200, "text/plain; charset=utf-8",
+		time.Now().Format(time.RFC3339)+"\n")
+}
+
 func handleConn(c net.Conn) {
 	defer c.Close()
 
@@ -129,10 +173,7 @@ func handleConn(c net.Conn) {
 
 	log.Printf("%s %s %s (UA: %s)", req.Method, req.Path, req.Version, req.Headers["user-agent"])
 
-	check := writeResponse(c, 200, "text/plain; charset=utf-8", "hello\n")
-	if check != nil {
-		log.Printf("write: %v", check)
-	}
+	route(c, req)
 }
 
 func main() {
