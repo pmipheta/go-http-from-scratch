@@ -126,7 +126,7 @@ The production instance is a single Docker container on a Linux VPS, reachable o
 Pushing to `main` runs [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml):
 
 1. Run `go vet ./...`, `go test -race ./...`, and `go build ./...` on GitHub-hosted Ubuntu.
-2. SSH to the VPS, update `~/go-http-from-scratch` from `main`, and build the Docker image with the commit SHA as its revision label.
+2. A dedicated self-hosted runner `vps-go-http` on the VPS (labels `self-hosted`, `linux`, `x64`, `go-deploy`) updates `~/go-http-from-scratch` to the main commit and builds the Docker image with the commit SHA as its revision label.
 3. Replace the container with:
 
    ```bash
@@ -134,11 +134,11 @@ Pushing to `main` runs [`.github/workflows/deploy.yml`](.github/workflows/deploy
      -p 100.79.85.72:15000:8080 go-http-from-scratch
    ```
 
-4. Print the deployed revision and smoke-test `/hello?name=deploy` and `/time` through the Tailscale address.
+4. Assert that the image revision equals the triggering commit SHA, then smoke-test `/hello?name=deploy` and `/time` through the Tailscale address.
 
 The service is **not an Internet-facing HTTPS endpoint**. Tailscale encrypts traffic between the tailnet device and the VPS. The workflow did previously open port 15000 with UFW; that step has been removed because a Docker `-p 15000:8080` binding would otherwise bypass UFW and expose the server publicly.
 
-The workflow requires repository secrets `VPS_HOST`, `VPS_USER`, and `VPS_SSH_KEY` for the deployment account; no private key or VPS address is stored in the repository.
+The deploy job polls GitHub outbound from the dedicated runner under `/home/deployer/actions-runner-go`; it needs no inbound SSH from GitHub-hosted runners. Pull-request tests stay on GitHub-hosted runners. The older SSH secrets (`VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`) are no longer used by this workflow and can be removed from repository settings.
 
 ### Run the container locally
 
