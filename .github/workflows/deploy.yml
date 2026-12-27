@@ -41,33 +41,32 @@ jobs:
           script: |
             set -e
 
-            echo "== whoami =="
+            echo "== host =="
             whoami
             hostname
-
-            echo "== listening ports =="
-            ss -tlnp 2>/dev/null | head -20 || true
-
-            echo "== docker containers =="
-            docker ps --format '{{.Names}}  {{.Ports}}'
 
             mkdir -p "$HOME/go-http-from-scratch"
             cd "$HOME/go-http-from-scratch"
             if [ -d .git ]; then
-              git pull origin main
+              git pull --ff-only origin main
             else
               git clone https://github.com/pmipheta/go-http-from-scratch.git .
             fi
 
-            docker build -t go-http-from-scratch .
+            docker build --build-arg GIT_REVISION=${{ github.sha }} -t go-http-from-scratch .
             docker rm -f go-http-from-scratch >/dev/null 2>&1 || true
-            docker run -d --name go-http-from-scratch --restart unless-stopped -p 15000:8080 go-http-from-scratch
-
-            sudo -n ufw allow 15000/tcp >/dev/null 2>&1 || echo "ufw: skipped (sudo password required)"
+            # Bind only the Tailscale interface. Do not publish this server on the public internet.
+            docker run -d --name go-http-from-scratch --restart unless-stopped -p 100.79.85.72:15000:8080 go-http-from-scratch
 
             sleep 1
 
-            echo "== smoke test =="
-            curl -fsS "http://127.0.0.1:15000/hello?name=deploy"
+            echo "== deployed revision =="
+            docker inspect go-http-from-scratch --format '{{index .Config.Labels "org.opencontainers.image.revision"}}'
+            echo "== smoke test (Tailscale address) =="
+            curl -fsS "http://100.79.85.72:15000/hello?name=deploy"
             echo
-            curl -fsS "http://127.0.0.1:15000/time"
+            curl -fsS "http://100.79.85.72:15000/time"
+            echo
+
+            echo "== published port bindings =="
+            docker port go-http-from-scratch
