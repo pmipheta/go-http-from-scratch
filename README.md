@@ -116,40 +116,39 @@ Numbers vary by machine. This measures the server on loopback, not a production 
 
 ## Deploy
 
-### 1. Build a Linux binary
+The production instance is a single Docker container on a Linux VPS, reachable only over Tailscale.
 
-```bash
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o server .
-scp server user@your-vps:/opt/go-http-from-scratch/server
-```
+- **Endpoint:** `http://100.79.85.72:15000/`
+- **Image:** locally built `go-http-from-scratch` from `main`; distroless, non-root
+- **Revision label:** `org.opencontainers.image.revision` records the deployed Git commit
+- **Exposure:** bound only to the Tailscale interface, not `0.0.0.0` or the public IP
 
-### 2. Run as a systemd service
+Pushing to `main` runs [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml):
 
-```bash
-sudo cp deploy/go-http-from-scratch.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now go-http-from-scratch
-sudo systemctl status go-http-from-scratch
-```
+1. Run `go vet ./...`, `go test -race ./...`, and `go build ./...` on GitHub-hosted Ubuntu.
+2. SSH to the VPS, update `~/go-http-from-scratch` from `main`, and build the Docker image with the commit SHA as its revision label.
+3. Replace the container with:
 
-### 3. HTTPS with Caddy
+   ```bash
+   docker run -d --name go-http-from-scratch --restart unless-stopped \
+     -p 100.79.85.72:15000:8080 go-http-from-scratch
+   ```
 
-```bash
-# edit the domain in deploy/Caddyfile first
-sudo cp deploy/Caddyfile /etc/caddy/Caddyfile
-sudo systemctl reload caddy
-```
+4. Print the deployed revision and smoke-test `/hello?name=deploy` and `/time` through the Tailscale address.
 
-Caddy obtains and renews the TLS certificate automatically.
+The service is **not an Internet-facing HTTPS endpoint**. Tailscale encrypts traffic between the tailnet device and the VPS. The workflow did previously open port 15000 with UFW; that step has been removed because a Docker `-p 15000:8080` binding would otherwise bypass UFW and expose the server publicly.
 
-### 4. Docker
+The workflow requires repository secrets `VPS_HOST`, `VPS_USER`, and `VPS_SSH_KEY` for the deployment account; no private key or VPS address is stored in the repository.
+
+### Run the container locally
 
 ```bash
 docker build -t go-http-from-scratch .
-docker run -d --rm -p 8080:8080 --name http-from-scratch go-http-from-scratch
+docker run --rm -p 127.0.0.1:8080:8080 --name http-from-scratch go-http-from-scratch
+curl -sS http://127.0.0.1:8080/hello?name=local
 ```
 
-The image is ~10 MB (distroless, runs as non-root).
+The final image is small (distroless) and runs as `nonroot`; it contains only the statically built server binary.
 
 ## Notes
 
