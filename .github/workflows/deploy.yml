@@ -27,46 +27,33 @@ jobs:
 
   deploy:
     needs: test
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, go-deploy]
     concurrency:
       group: go-http-from-scratch-production
       cancel-in-progress: false
+    timeout-minutes: 15
     steps:
-      - name: Deploy over SSH
-        uses: appleboy/ssh-action@v1
-        with:
-          host: ${{ secrets.VPS_HOST }}
-          username: ${{ secrets.VPS_USER }}
-          key: ${{ secrets.VPS_SSH_KEY }}
-          script: |
-            set -e
+      - name: Build and deploy locally on the VPS
+        run: |
+          set -euo pipefail
+          cd "$HOME/go-http-from-scratch"
+          git fetch origin main
+          git reset --hard FETCH_HEAD
 
-            echo "== host =="
-            whoami
-            hostname
+          docker build --build-arg GIT_REVISION="$GITHUB_SHA" -t go-http-from-scratch .
+          docker rm -f go-http-from-scratch >/dev/null 2>&1 || true
+          # Tailscale interface only: never publish this server on the public internet.
+          docker run -d --name go-http-from-scratch --restart unless-stopped -p 100.79.85.72:15000:8080 go-http-from-scratch
 
-            mkdir -p "$HOME/go-http-from-scratch"
-            cd "$HOME/go-http-from-scratch"
-            if [ -d .git ]; then
-              git pull --ff-only origin main
-            else
-              git clone https://github.com/pmipheta/go-http-from-scratch.git .
-            fi
-
-            docker build --build-arg GIT_REVISION=${{ github.sha }} -t go-http-from-scratch .
-            docker rm -f go-http-from-scratch >/dev/null 2>&1 || true
-            # Bind only the Tailscale interface. Do not publish this server on the public internet.
-            docker run -d --name go-http-from-scratch --restart unless-stopped -p 100.79.85.72:15000:8080 go-http-from-scratch
-
-            sleep 1
-
-            echo "== deployed revision =="
-            docker inspect go-http-from-scratch --format '{{index .Config.Labels "org.opencontainers.image.revision"}}'
-            echo "== smoke test (Tailscale address) =="
-            curl -fsS "http://100.79.85.72:15000/hello?name=deploy"
-            echo
-            curl -fsS "http://100.79.85.72:15000/time"
-            echo
-
-            echo "== published port bindings =="
-            docker port go-http-from-scratch
+          sleep 1
+          echo "== deployed revision =="
+          actual=$(docker inspect go-http-from-scratch --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')
+          echo "$actual"
+          test "$actual" = "$GITHUB_SHA"
+          echo "== smoke test (Tailscale address) =="
+          curl -fsS "http://100.79.85.72:15000/hello?name=deploy"
+          echo
+          curl -fsS "http://100.79.85.72:15000/time"
+          echo
+          echo "== published port bindings =="
+          docker port go-http-from-scratch
